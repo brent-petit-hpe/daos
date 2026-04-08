@@ -24,6 +24,44 @@
 #include "obj_internal.h"
 #include "cli_csum.h"
 
+/*
+ * GPU device memory detection for GPUDirect-capable bulk registration.
+ *
+ * When DAOS is built with DAOS_BUILD_WITH_CUDA (set by enabling
+ * DAOS_ENABLE_GPU_TRANSPORT or DAOS_UCX_ENABLE_CUDA before running SCons),
+ * and the Mercury/UCX transport stack is also built with CUDA support, callers
+ * may supply d_iov_t buffers pointing to CUDA device memory.  The transport
+ * layer (UCX --with-cuda or OFI --enable-hook_hmem) will register them
+ * directly via GPUDirect RDMA; no host staging is required.
+ *
+ * daos_iov_is_device_mem() detects whether a given pointer resides in device
+ * memory so that the bulk path can log and trace GPU transfers.  It does NOT
+ * change the code path for crt_bulk_create(); that call is already
+ * GPU-transparent once the transport is built with CUDA/HMEM support.
+ */
+#ifdef DAOS_BUILD_WITH_CUDA
+#include <cuda_runtime_api.h>
+
+static inline bool
+daos_iov_is_device_mem(const void *buf)
+{
+	struct cudaPointerAttributes attrs;
+
+	if (buf == NULL)
+		return false;
+	if (cudaPointerGetAttributes(&attrs, buf) != cudaSuccess)
+		return false;
+	return attrs.type == cudaMemoryTypeDevice;
+}
+#else /* !DAOS_BUILD_WITH_CUDA */
+static inline bool
+daos_iov_is_device_mem(const void *buf)
+{
+	(void)buf;
+	return false;
+}
+#endif /* DAOS_BUILD_WITH_CUDA */
+
 /**
  * Open an object shard (shard object), cache the open handle.
  */
@@ -2060,6 +2098,10 @@ obj_bulk_prep(d_sg_list_t *sgls, unsigned int nr, bool bulk_bind,
 	for (; sgls != NULL && i < nr; i++) {
 		if (sgls[i].sg_iovs != NULL &&
 		    sgls[i].sg_iovs[0].iov_buf != NULL) {
+			if (daos_iov_is_device_mem(sgls[i].sg_iovs[0].iov_buf))
+				D_DEBUG(DB_IO,
+					"sgl[%d]: GPU device memory detected, "
+					"transport must be HMEM-capable\n", i);
 			rc = crt_bulk_create(daos_task2ctx(task), &sgls[i],
 					     bulk_perm, &bulks[i]);
 			if (rc < 0)

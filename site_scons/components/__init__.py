@@ -90,6 +90,49 @@ def check(reqs, name, built_str, installed_str=""):
     return built_str
 
 
+def env_bool(name, default=False):
+    """Return boolean from environment variable value"""
+    value = os.environ.get(name)
+    if value is None:
+        return default
+
+    return value.lower() in ('1', 'true', 'yes', 'on')
+
+
+def gpu_transport_settings():
+    """Get optional GPU transport dependency toggles from environment"""
+    enable_gpu_transport = env_bool('DAOS_ENABLE_GPU_TRANSPORT', False)
+    return {
+        'ofi_hmem': env_bool('DAOS_OFI_ENABLE_HMEM', enable_gpu_transport),
+        'ucx_cuda': env_bool('DAOS_UCX_ENABLE_CUDA', enable_gpu_transport),
+        'ucx_gdrcopy': env_bool('DAOS_UCX_ENABLE_GDRCOPY', enable_gpu_transport),
+    }
+
+
+def apply_ofi_hmem_flags(ofi_build, enable_ofi_hmem):
+    """Append OFI HMEM related configure flags"""
+    if enable_ofi_hmem:
+        ofi_build.extend(['--enable-dmabuf_peer_mem', '--enable-hook_hmem'])
+        return
+
+    ofi_build.extend(['--disable-dmabuf_peer_mem', '--disable-hook_hmem'])
+
+
+def apply_ucx_gpu_flags(ucx_configure, enable_ucx_cuda, enable_ucx_gdrcopy):
+    """Append UCX GPU related configure flags"""
+    ucx_configure.append('--with-cuda' if enable_ucx_cuda else '--without-cuda')
+    ucx_configure.append('--with-gdrcopy' if enable_ucx_gdrcopy else '--without-gdrcopy')
+
+
+def print_gpu_transport_settings(settings):
+    """Print effective GPU transport dependency configuration"""
+    if not GetOption('silent'):
+        print('GPU transport dependency config: '
+              f'ofi_hmem={"on" if settings["ofi_hmem"] else "off"}, '
+              f'ucx_cuda={"on" if settings["ucx_cuda"] else "off"}, '
+              f'ucx_gdrcopy={"on" if settings["ucx_gdrcopy"] else "off"}')
+
+
 def ofi_config(config):
     """Check ofi version"""
     if not GetOption('silent'):
@@ -108,6 +151,7 @@ _Static_assert(FI_VERSION_GE(
 def define_mercury(reqs):
     """Mercury definitions"""
     libs = ['rt']
+    gpu_settings = gpu_transport_settings()
 
     if reqs.get_env('PLATFORM') == 'darwin':
         libs = []
@@ -130,8 +174,6 @@ def define_mercury(reqs):
                  '--enable-psm2',
                  '--enable-opx',
                  '--disable-efa',
-                 '--disable-dmabuf_peer_mem',
-                 '--disable-hook_hmem',
                  '--disable-hook_debug',
                  '--disable-trace',
                  '--disable-perf',
@@ -139,6 +181,8 @@ def define_mercury(reqs):
                  '--disable-mrail',
                  '--disable-udp',
                  '--disable-psm3']
+
+    apply_ofi_hmem_flags(ofi_build, gpu_settings['ofi_hmem'])
 
     if reqs.target_type == 'debug':
         ofi_build.append('--enable-debug')
@@ -161,9 +205,12 @@ def define_mercury(reqs):
 
     ucx_configure = ['./configure', '--disable-assertions', '--disable-params-check', '--enable-mt',
                      '--without-go', '--without-java', '--prefix=$UCX_PREFIX',
-                     '--libdir=$UCX_PREFIX/lib64', '--enable-cma', '--without-cuda',
-                     '--without-gdrcopy', '--with-verbs', '--without-knem', '--without-rocm',
-                     '--without-xpmem', '--without-fuse3', '--without-ugni']
+                     '--libdir=$UCX_PREFIX/lib64', '--enable-cma', '--with-verbs',
+                     '--without-knem', '--without-rocm', '--without-xpmem', '--without-fuse3',
+                     '--without-ugni']
+
+    apply_ucx_gpu_flags(ucx_configure, gpu_settings['ucx_cuda'], gpu_settings['ucx_gdrcopy'])
+    print_gpu_transport_settings(gpu_settings)
 
     if reqs.target_type == 'debug':
         ucx_configure.extend(['--enable-debug'])

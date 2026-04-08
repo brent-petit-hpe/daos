@@ -479,6 +479,10 @@ def scons():
     if not GetOption('help'):
         if prereqs.check_component('valgrind_devel'):
             env.AppendUnique(CPPDEFINES=["D_HAS_VALGRIND"])
+        _gpu_env = os.environ.get('DAOS_ENABLE_GPU_TRANSPORT', '').lower() in ('1', 'true', 'yes', 'on')
+        _ucx_cuda = os.environ.get('DAOS_UCX_ENABLE_CUDA', '').lower() in ('1', 'true', 'yes', 'on')
+        if _gpu_env or _ucx_cuda:
+            env.AppendUnique(CPPDEFINES=['DAOS_BUILD_WITH_CUDA'])
 
     conf_dir = ARGUMENTS.get('CONF_DIR', '$PREFIX/etc')
 
